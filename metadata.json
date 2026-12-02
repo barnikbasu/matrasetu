@@ -1,0 +1,6 @@
+{
+  "name": "MatraSetu (মাত্রাসেতু)",
+  "description": "Pharmacist-verified Bengali prescription comprehension and teach-back Progressive Web App for clinical and public hospital pharmacy counters.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
