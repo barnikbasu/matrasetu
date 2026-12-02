@@ -3,20 +3,21 @@ export type MedicineForm = 'tablet' | 'capsule' | 'syrup' | 'drops';
 export type MealTiming = 'before_meal' | 'after_meal' | 'with_meal' | 'anytime';
 
 export interface TimeSlots {
-  morning: boolean;   // সকাল (08:00 AM)
-  afternoon: boolean; // দুপুর (01:30 PM)
-  evening: boolean;   // বিকেল (06:00 PM)
-  night: boolean;     // রাত (09:30 PM)
+  morning: boolean;   // সকাল
+  afternoon: boolean; // দুপুর
+  evening: boolean;   // বিকেল
+  night: boolean;     // রাত
 }
 
 export interface MedicineEntry {
   id: string;
   name: string;
+  nameBn?: string;
   form: MedicineForm;
-  doseAmount: string;       // e.g. "1", "0.5", "2", "5", "2.5", "10"
-  doseUnit: string;         // e.g. "ট্যাবলেট", "ক্যাপসুল", "চামচ (ml)", "ফোঁটা"
+  doseAmount: string;       // Tablet/Capsule: '0.5'|'1'|'2'; Syrup: '2.5'|'5'|'10'; Drops: '2'|'5'|'10'
+  doseUnit: string;
   slots: TimeSlots;
-  mealTiming: MealTiming | ''; // No default pre-selected!
+  mealTiming: MealTiming | ''; // Strictly no default pre-selected
   durationDays: number;
   warnings: string[];
   pharmacistVerified: boolean;
@@ -33,15 +34,12 @@ export interface PatientSlip {
   teachBackStatus: 'pending' | 'verified';
   teachBackAttempts: number;
   teachBackPassedFirstTry?: boolean;
-  teachBackResults?: {
-    timingUnderstood: boolean;
-    mealUnderstood: boolean;
-    durationUnderstood: boolean;
-  };
+  reExplanationCount?: number;
 }
 
 export interface MockPrescription {
   id: string;
+  shortLabel: string;
   title: string;
   titleBn: string;
   category: 'fever_infection' | 'pediatric' | 'ambiguous_block';
@@ -53,7 +51,7 @@ export interface MockPrescription {
     flaggedFields: string[];
   };
   patientAgeGroup: 'adult' | 'pediatric' | 'elderly';
-  medicines?: Omit<MedicineEntry, 'id'>[];
+  medicines: Omit<MedicineEntry, 'id'>[];
 }
 
 export interface SessionMetrics {
@@ -61,12 +59,14 @@ export interface SessionMetrics {
   totalAmbiguousCaught: number;
   teachBackFirstPassCount: number;
   totalTeachBackCompleted: number;
+  totalReExplanations: number;
   totalCompilationTimeSec: number;
   sessions: Array<{
     id: string;
     timestamp: number;
     medicineCount: number;
     teachBackPassedFirstTry: boolean;
+    reExplanationCount: number;
     durationSec: number;
     slipNumber: string;
   }>;

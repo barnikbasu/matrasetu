@@ -1,200 +1,156 @@
 import { MedicineEntry } from '../types/prescription';
-import { toBengaliNumber, getDoseDisplayBn, getFormNameBnOnly, getMealTimingLabel } from './bengali';
+import { toBengaliNumber, getDoseDisplayBn, getMealTimingLabel } from './bengali';
 
 export interface AudioGuideStep {
   id: string;
   medicineIndex: number;
   phraseBn: string;
   phraseEn: string;
+  tokensBn: string[];
   clipFiles: string[];
   durationMs: number;
 }
 
-export const MODULAR_AUDIO_CLIPS = {
-  sokal: 'sokal.mp3',
-  dupur: 'dupur.mp3',
-  bikel: 'bikel.mp3',
-  raat: 'raat.mp3',
-  ordhek: 'ordhek.mp3',
-  ekti: 'ekti.mp3',
-  duti: 'duti.mp3',
-  panch_ml: 'panch_ml.mp3',
-  dosh_ml: 'dosh_ml.mp3',
-  tablet: 'tablet.mp3',
-  capsule: 'capsule.mp3',
-  syrup: 'syrup.mp3',
-  khawar_age: 'khawar_age.mp3',
-  khawar_pore: 'khawar_pore.mp3',
-  je_kono_somoy: 'je_kono_somoy.mp3',
-  khaben: 'khaben.mp3',
-} as const;
+export const CLIP_TO_BENGALI: Record<string, string> = {
+  sokal: 'সকালে',
+  dupur: 'দুপুরে',
+  bikel: 'বিকেলে',
+  raat: 'রাতে',
+  ordhek: 'অর্ধেক',
+  ekti: 'একটি',
+  duti: 'দুটি',
+  panch_ml: 'পাঁচ মিলি',
+  dosh_ml: 'দশ মিলি',
+  tablet: 'ট্যাবলেট',
+  capsule: 'ক্যাপসুল',
+  syrup: 'সিরাপ',
+  khawar_age: 'খাওয়ার আগে',
+  khawar_pore: 'খাওয়ার পরে',
+  je_kono_somoy: 'যেকোনো সময়',
+  khaben: 'খাবেন',
+};
 
-function buildMedicineClipQueue(med: MedicineEntry): string[] {
+export function buildMedicineClipIds(med: MedicineEntry): string[] {
   const clips: string[] = [];
 
-  // 1. Time slots
-  if (med.slots.morning) clips.push(MODULAR_AUDIO_CLIPS.sokal);
-  if (med.slots.afternoon) clips.push(MODULAR_AUDIO_CLIPS.dupur);
-  if (med.slots.evening) clips.push(MODULAR_AUDIO_CLIPS.bikel);
-  if (med.slots.night) clips.push(MODULAR_AUDIO_CLIPS.raat);
+  if (med.slots.morning) clips.push('sokal');
+  if (med.slots.afternoon) clips.push('dupur');
+  if (med.slots.evening) clips.push('bikel');
+  if (med.slots.night) clips.push('raat');
 
-  // 2. Dose quantity
-  if (med.doseAmount === '0.5' || med.doseAmount === '1/2') {
-    clips.push(MODULAR_AUDIO_CLIPS.ordhek);
-  } else if (med.doseAmount === '1') {
-    clips.push(MODULAR_AUDIO_CLIPS.ekti);
-  } else if (med.doseAmount === '2') {
-    clips.push(MODULAR_AUDIO_CLIPS.duti);
-  } else if (med.doseAmount === '5') {
-    clips.push(MODULAR_AUDIO_CLIPS.panch_ml);
-  } else if (med.doseAmount === '10') {
-    clips.push(MODULAR_AUDIO_CLIPS.dosh_ml);
-  }
+  if (med.doseAmount === '0.5') clips.push('ordhek');
+  else if (med.doseAmount === '1') clips.push('ekti');
+  else if (med.doseAmount === '2') clips.push('duti');
+  else if (med.doseAmount === '5') clips.push('panch_ml');
+  else if (med.doseAmount === '10') clips.push('dosh_ml');
 
-  // 3. Dosage form
-  if (med.form === 'tablet') clips.push(MODULAR_AUDIO_CLIPS.tablet);
-  else if (med.form === 'capsule') clips.push(MODULAR_AUDIO_CLIPS.capsule);
-  else if (med.form === 'syrup') clips.push(MODULAR_AUDIO_CLIPS.syrup);
+  if (med.form === 'tablet') clips.push('tablet');
+  else if (med.form === 'capsule') clips.push('capsule');
+  else if (med.form === 'syrup') clips.push('syrup');
 
-  // 4. Meal timing
-  if (med.mealTiming === 'before_meal') clips.push(MODULAR_AUDIO_CLIPS.khawar_age);
-  else if (med.mealTiming === 'after_meal') clips.push(MODULAR_AUDIO_CLIPS.khawar_pore);
-  else if (med.mealTiming === 'anytime') clips.push(MODULAR_AUDIO_CLIPS.je_kono_somoy);
+  if (med.mealTiming === 'before_meal') clips.push('khawar_age');
+  else if (med.mealTiming === 'after_meal') clips.push('khawar_pore');
+  else if (med.mealTiming === 'anytime') clips.push('je_kono_somoy');
 
-  // 5. Action verb
-  clips.push(MODULAR_AUDIO_CLIPS.khaben);
-
+  clips.push('khaben');
   return clips;
 }
 
-// Generate structured spoken guide steps for patient
-export function generateAudioGuideSteps(medicines: MedicineEntry[]): AudioGuideStep[] {
-  const steps: AudioGuideStep[] = [];
+export function generateStepForMedicine(med: MedicineEntry, idx: number): AudioGuideStep {
+  const medLabel = med.nameBn?.trim() || med.name;
+  const clipIds = buildMedicineClipIds(med);
+  const meal = getMealTimingLabel(med.mealTiming);
+  const doseLabel = getDoseDisplayBn(med.doseAmount, med.form);
+  const durationBn = toBengaliNumber(med.durationDays);
 
-  // Intro step
-  steps.push({
-    id: 'intro',
-    medicineIndex: -1,
-    phraseBn: 'নমস্কার। আপনার ওষুধের নির্দেশিকা মনোযোগ দিয়ে শুনুন।',
-    phraseEn: 'Welcome. Please listen carefully to your dosage schedule.',
-    clipFiles: [],
-    durationMs: 3200,
-  });
+  const slotsList: string[] = [];
+  if (med.slots.morning) slotsList.push('সকালে');
+  if (med.slots.afternoon) slotsList.push('দুপুরে');
+  if (med.slots.evening) slotsList.push('বিকেলে');
+  if (med.slots.night) slotsList.push('রাতে');
 
-  medicines.forEach((med, idx) => {
-    const medNumBn = toBengaliNumber(idx + 1);
-    const formName = getFormNameBnOnly(med.form);
-    const doseLabel = getDoseDisplayBn(med.doseAmount, med.form);
-    const meal = getMealTimingLabel(med.mealTiming);
-    const durationBn = toBengaliNumber(med.durationDays);
-    const medClips = buildMedicineClipQueue(med);
+  const tokensBn = [
+    `${toBengaliNumber(idx + 1)} নম্বর ওষুধ: ${medLabel}`,
+    ...clipIds.map((id) => CLIP_TO_BENGALI[id] || id),
+    `মোট ${durationBn} দিন`,
+  ];
 
-    // Timing parts
-    const slotsList: string[] = [];
-    if (med.slots.morning) slotsList.push('সকালে');
-    if (med.slots.afternoon) slotsList.push('দুপুরে');
-    if (med.slots.evening) slotsList.push('বিকেলে');
-    if (med.slots.night) slotsList.push('রাতে');
-    const timingStr = slotsList.join(', ');
-
-    steps.push({
-      id: `med-${idx}-name`,
-      medicineIndex: idx,
-      phraseBn: `${medNumBn} নম্বর ওষুধ: ${med.name} (${formName})।`,
-      phraseEn: `Medicine ${idx + 1}: ${med.name}`,
-      clipFiles: [],
-      durationMs: 3800,
-    });
-
-    steps.push({
-      id: `med-${idx}-schedule`,
-      medicineIndex: idx,
-      phraseBn: `এটি ${timingStr} সেবন করবেন — প্রতিবারে ${doseLabel} (${meal.bn})।`,
-      phraseEn: `Take ${med.doseAmount} ${med.doseUnit} (${timingStr}) — ${meal.en}.`,
-      clipFiles: medClips,
-      durationMs: Math.max(4500, medClips.length * 1100),
-    });
-
-    steps.push({
-      id: `med-${idx}-duration`,
-      medicineIndex: idx,
-      phraseBn: `মোট ${durationBn} দিন চালিয়ে যাবেন।${
-        med.warnings.length > 0 ? ` বিশেষ সতর্কতা: ${med.warnings.join(' এবং ')}।` : ''
-      }`,
-      phraseEn: `Continue for ${med.durationDays} days.${
-        med.warnings.length > 0 ? ` Note: ${med.warnings.join(', ')}` : ''
-      }`,
-      clipFiles: [],
-      durationMs: 4000,
-    });
-  });
-
-  // Outro step
-  steps.push({
-    id: 'outro',
-    medicineIndex: -1,
-    phraseBn: 'কোনো অসুবিধা হলে সঙ্গে সঙ্গে আপনার চিকিৎসক বা স্বাস্থ্যকর্মীর পরামর্শ নিন। ধন্যবাদ।',
-    phraseEn: 'In case of discomfort, contact your prescriber or health worker immediately.',
-    clipFiles: [],
-    durationMs: 3500,
-  });
-
-  return steps;
+  return {
+    id: `med-${idx}-schedule`,
+    medicineIndex: idx,
+    phraseBn: `${toBengaliNumber(idx + 1)}. ${medLabel} — ${slotsList.join(', ')} · ${doseLabel} · ${meal.bn} · মোট ${durationBn} দিন`,
+    phraseEn: `${med.name} — ${doseLabel}, ${meal.en}, ${med.durationDays} days`,
+    tokensBn,
+    clipFiles: clipIds.map((id) => `${id}.mp3`),
+    durationMs: Math.max(4000, tokensBn.length * 750),
+  };
 }
 
-// Play modular MP3 clip sequence from ./audio/ and return true if at least first clip loaded, false to trigger TTS/subtitle fallback
+export function generateAudioGuideSteps(medicines: MedicineEntry[]): AudioGuideStep[] {
+  return medicines.map((med, idx) => generateStepForMedicine(med, idx));
+}
+
+// Try sequential playback of ./audio/<clip>.mp3; resolves false gracefully if audio files are not present yet
 export async function playModularClipSequence(
   clipFiles: string[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  onClipIndex?: (index: number) => void
 ): Promise<boolean> {
   if (!clipFiles || clipFiles.length === 0) return false;
 
-  for (const filename of clipFiles) {
+  for (let i = 0; i < clipFiles.length; i++) {
     if (signal.aborted) return true;
+    if (onClipIndex) onClipIndex(i);
+    const filename = clipFiles[i];
+
     const played = await new Promise<boolean>((resolve) => {
-      const audio = new Audio(`./audio/${filename}`);
-      let settled = false;
+      try {
+        const audio = new Audio(`./audio/${filename}`);
+        let settled = false;
 
-      const finish = (ok: boolean) => {
-        if (settled) return;
-        settled = true;
-        audio.onended = null;
-        audio.onerror = null;
-        resolve(ok);
-      };
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          audio.onended = null;
+          audio.onerror = null;
+          resolve(ok);
+        };
 
-      const onAbort = () => {
-        audio.pause();
-        audio.src = '';
-        finish(true);
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
+        const onAbort = () => {
+          audio.pause();
+          audio.src = '';
+          finish(true);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
 
-      audio.onended = () => {
-        signal.removeEventListener('abort', onAbort);
-        finish(true);
-      };
-      audio.onerror = () => {
-        signal.removeEventListener('abort', onAbort);
-        finish(false);
-      };
+        audio.onended = () => {
+          signal.removeEventListener('abort', onAbort);
+          finish(true);
+        };
+        audio.onerror = () => {
+          signal.removeEventListener('abort', onAbort);
+          finish(false);
+        };
 
-      audio.play().catch(() => {
-        signal.removeEventListener('abort', onAbort);
-        finish(false);
-      });
+        audio.play().catch(() => {
+          signal.removeEventListener('abort', onAbort);
+          finish(false);
+        });
+      } catch {
+        resolve(false);
+      }
     });
 
     if (!played) {
-      return false; // Missing MP3 file -> fall back cleanly
+      return false;
     }
   }
 
   return true;
 }
 
-// Gentle audio chime using Web Audio API (100% offline, zero assets required)
-export function playChime(freq = 523.25, type: OscillatorType = 'sine', duration = 0.25): void {
+// Gentle Web Audio chime (100% offline, zero external files)
+export function playChime(freq = 523.25, type: OscillatorType = 'sine', duration = 0.18): void {
   try {
     const AudioContextClass =
       window.AudioContext ||
@@ -207,7 +163,7 @@ export function playChime(freq = 523.25, type: OscillatorType = 'sine', duration
     osc.type = type;
     osc.frequency.setValueAtTime(freq, ctx.currentTime);
 
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
 
     osc.connect(gain);
@@ -216,34 +172,26 @@ export function playChime(freq = 523.25, type: OscillatorType = 'sine', duration
     osc.start();
     osc.stop(ctx.currentTime + duration);
   } catch {
-    // Audio context may be restricted by browser until user gesture
+    // Ignore autoplay restriction
   }
 }
 
-// Speak Bengali sentence using native SpeechSynthesis API if available
-export function speakBengali(text: string, onEnd?: () => void): boolean {
+export function speakBengali(text: string): boolean {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     return false;
   }
 
   try {
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'bn-IN';
-    utterance.rate = 0.85; // Calibrated slower pace for elderly and rural hospital patients
-    utterance.pitch = 1.0;
-
     const voices = window.speechSynthesis.getVoices();
-    const bnVoice = voices.find((v) => v.lang.startsWith('bn'));
-    if (bnVoice) {
-      utterance.voice = bnVoice;
+    const bnVoice = voices.find((v) => v.lang.toLowerCase().startsWith('bn'));
+    if (!bnVoice) {
+      return false;
     }
-
-    if (onEnd) {
-      utterance.onend = onEnd;
-      utterance.onerror = onEnd;
-    }
-
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = bnVoice.lang;
+    utterance.voice = bnVoice;
+    utterance.rate = 0.85;
     window.speechSynthesis.speak(utterance);
     return true;
   } catch {

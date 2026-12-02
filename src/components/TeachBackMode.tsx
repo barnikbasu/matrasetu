@@ -1,420 +1,302 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { PatientSlip } from '../types/prescription';
-import { toBengaliNumber, getSlotsSummaryBn, getMealTimingLabel, getDoseDisplayBn } from '../utils/bengali';
+import {
+  toBengaliNumber,
+  getSlotsSummaryBn,
+  getMealTimingLabel,
+  getDoseDisplayBn,
+} from '../utils/bengali';
 import { playChime } from '../utils/audioGuide';
 import {
   CheckCircle2,
-  AlertCircle,
   ShieldCheck,
-  RotateCcw,
   Clock,
   Utensils,
   CalendarCheck,
   ArrowRight,
-  Printer,
-  Sparkles,
+  RotateCcw,
 } from 'lucide-react';
 
 interface TeachBackModeProps {
   slip: PatientSlip;
-  onCompleteTeachBack: (passedFirstTry: boolean) => void;
-  onExit: () => void;
+  onCompleteTeachBack: (passedFirstTry: boolean, reExplanationCount: number) => void;
+  onExitToSlip: () => void;
 }
 
-type CheckStatus = 'pending' | 'understood' | 're_explained';
+type CheckResult = 'pending' | 'first_try' | 're_explained';
 
 export const TeachBackMode: React.FC<TeachBackModeProps> = ({
   slip,
   onCompleteTeachBack,
-  onExit,
+  onExitToSlip,
 }) => {
-  // Check 1: Timing slots
-  const [check1, setCheck1] = useState<CheckStatus>('pending');
-  // Check 2: Dose & Meal timing
-  const [check2, setCheck2] = useState<CheckStatus>('pending');
-  // Check 3: Duration & course completion
-  const [check3, setCheck3] = useState<CheckStatus>('pending');
+  const [timingCheck, setTimingCheck] = useState<CheckResult>('pending');
+  const [doseMealCheck, setDoseMealCheck] = useState<CheckResult>('pending');
+  const [durationCheck, setDurationCheck] = useState<CheckResult>('pending');
+  const recordedRef = useRef<boolean>(slip.teachBackStatus === 'verified');
 
-  const [activeStep, setActiveStep] = useState<number>(1);
-  const [isCompleted, setIsCompleted] = useState<boolean>(false);
-
-  // Compute summary for patient expected answers
-  const primaryMed = slip.medicines[0];
-  const timingSummary = slip.medicines
-    .map((m) => `${m.name}: ${getSlotsSummaryBn(m.slots)}`)
-    .join('; ');
-
-  const mealSummary = slip.medicines
-    .map((m) => `${m.name}: প্রতিবারে ${getDoseDisplayBn(m.doseAmount, m.form)} (${getMealTimingLabel(m.mealTiming).bn})`)
-    .join('; ');
-
-  const durationSummary = slip.medicines
-    .map((m) => `${m.name}: টানা ${toBengaliNumber(m.durationDays)} দিন`)
-    .join('; ');
-
-  const handleSelectStatus = (step: number, status: 'understood' | 're_explained') => {
-    playChime(status === 'understood' ? 659.25 : 440, 'sine', 0.2);
-
-    if (step === 1) {
-      setCheck1(status);
-      setActiveStep(2);
-    } else if (step === 2) {
-      setCheck2(status);
-      setActiveStep(3);
-    } else if (step === 3) {
-      setCheck3(status);
-      // All done!
-      const firstTry =
-        check1 === 'understood' && check2 === 'understood' && status === 'understood';
-      setIsCompleted(true);
-      playChime(880, 'sine', 0.35);
-      onCompleteTeachBack(firstTry);
+  const evaluateCompletion = (
+    c1: CheckResult,
+    c2: CheckResult,
+    c3: CheckResult
+  ) => {
+    if (c1 !== 'pending' && c2 !== 'pending' && c3 !== 'pending') {
+      const reExpCount = [c1, c2, c3].filter((c) => c === 're_explained').length;
+      const passedFirstTry = reExpCount === 0;
+      if (!recordedRef.current) {
+        recordedRef.current = true;
+        onCompleteTeachBack(passedFirstTry, reExpCount);
+      }
+      playChime(880, 'sine', 0.25);
     }
   };
 
-  const handleReset = () => {
-    setCheck1('pending');
-    setCheck2('pending');
-    setCheck3('pending');
-    setActiveStep(1);
-    setIsCompleted(false);
+  const handleSelect = (
+    step: 1 | 2 | 3,
+    result: 'first_try' | 're_explained'
+  ) => {
+    playChime(result === 'first_try' ? 659.25 : 493.88, 'sine', 0.16);
+    const next1 = step === 1 ? result : timingCheck;
+    const next2 = step === 2 ? result : doseMealCheck;
+    const next3 = step === 3 ? result : durationCheck;
+
+    if (step === 1) setTimingCheck(result);
+    if (step === 2) setDoseMealCheck(result);
+    if (step === 3) setDurationCheck(result);
+
+    evaluateCompletion(next1, next2, next3);
   };
 
-  const allAnswered = check1 !== 'pending' && check2 !== 'pending' && check3 !== 'pending';
+  const handleReset = () => {
+    setTimingCheck('pending');
+    setDoseMealCheck('pending');
+    setDurationCheck('pending');
+  };
 
-  return (
-    <div className="max-w-3xl mx-auto space-y-6">
-      {/* Header Banner */}
-      <div className="bg-teal-900 text-white rounded-2xl p-6 shadow-md">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-teal-800 border border-teal-700 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-7 h-7 text-teal-300" />
+  const allResolved =
+    timingCheck !== 'pending' &&
+    doseMealCheck !== 'pending' &&
+    durationCheck !== 'pending';
+  const resolvedCount = [timingCheck, doseMealCheck, durationCheck].filter(
+    (c) => c !== 'pending'
+  ).length;
+
+  const renderCheckCard = (
+    stepNumber: 1 | 2 | 3,
+    titleBn: string,
+    titleEn: string,
+    promptBn: string,
+    icon: React.ReactNode,
+    hints: React.ReactNode,
+    status: CheckResult
+  ) => {
+    const isFirst = status === 'first_try';
+    const isReExplained = status === 're_explained';
+    const isDone = status !== 'pending';
+
+    return (
+      <div
+        className={`bg-white rounded-lg border p-5 space-y-4 transition-colors ${
+          isFirst
+            ? 'border-[#86EFAC] bg-[#F0FDF4]/30'
+            : isReExplained
+            ? 'border-[#86EFAC] bg-[#FFFBEB]/30'
+            : 'border-[#CBD5E1]'
+        }`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-md bg-[#0B2545] text-white flex items-center justify-center shrink-0">
+              {icon}
             </div>
             <div>
-              <div className="inline-block text-[11px] font-semibold text-teal-300 uppercase tracking-wider mb-0.5">
-                ফার্মাসিস্ট-রোগী সরাসরি মিথস্ক্রিয়া (Teach-Back Protocol)
+              <div className="text-xs font-bold uppercase tracking-wider text-[#0F766E]">
+                Check {stepNumber} of 3 · {titleBn} ({titleEn})
               </div>
-              <h2 className="text-xl font-bold font-bengali">
-                টিচ-ব্যাক যাচাই মোড (Teach-Back Verification)
+              <h3 className="text-base font-bold text-[#0B2545] font-bengali mt-0.5">
+                "{promptBn}"
+              </h3>
+            </div>
+          </div>
+
+          {isDone && (
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-bold border ${
+                isFirst
+                  ? 'bg-[#F0FDF4] border-[#86EFAC] text-[#15803D]'
+                  : 'bg-[#F0FDF4] border-[#86EFAC] text-[#15803D]'
+              }`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {isFirst ? 'First Try Pass' : 'Resolved after Re-explanation'}
+            </span>
+          )}
+        </div>
+
+        {/* Pharmacist Hint Box */}
+        <div className="bg-slate-50 border border-[#CBD5E1] rounded-md p-3.5">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+            Pharmacist Hint — Expected Bengali Answer:
+          </div>
+          <div className="space-y-1 text-sm text-slate-900 font-bengali">
+            {hints}
+          </div>
+        </div>
+
+        {/* Action Buttons */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <button
+            type="button"
+            onClick={() => handleSelect(stepNumber, 'first_try')}
+            className={`px-4 py-2.5 rounded-md border text-xs font-bold transition-colors cursor-pointer ${
+              isFirst
+                ? 'bg-[#15803D] border-[#15803D] text-white'
+                : 'bg-[#F0FDF4] border-[#86EFAC] text-[#15803D] hover:bg-green-100'
+            }`}
+          >
+            Understood on First Try (প্রথমবারেই বুঝেছেন)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelect(stepNumber, 're_explained')}
+            className={`px-4 py-2.5 rounded-md border text-xs font-bold transition-colors cursor-pointer ${
+              isReExplained
+                ? 'bg-[#15803D] border-[#15803D] text-white'
+                : 'bg-[#FFFBEB] border-[#FCD34D] text-[#B45309] hover:bg-amber-100'
+            }`}
+          >
+            Needed Re-explanation → Now Understood (আবার বোঝানোর পর বুঝেছেন)
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-6">
+      {/* Institutional Teach-Back Banner */}
+      <section className="bg-[#0B2545] text-white rounded-lg p-5 border border-[#071A33]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="w-8 h-8 text-teal-300 shrink-0 mt-0.5" />
+            <div>
+              <div className="text-xs font-bold uppercase tracking-wider text-teal-300">
+                Pharmacy Practice Regulations 2015 · Reg. 9.1(d) Counselling Verification
+              </div>
+              <h2 className="text-xl font-bold mt-0.5">
+                3-Step Patient Teach-Back Check{' '}
+                <span className="font-bengali text-teal-200">(রোগীর বোধগম্যতা যাচাই)</span>
               </h2>
             </div>
           </div>
 
-          <div className="text-right">
-            <span className="text-xs font-mono bg-teal-800/80 px-2.5 py-1 rounded-md text-teal-200">
-              স্লিপ: {slip.slipNumber}
-            </span>
-          </div>
-        </div>
-
-        <p className="mt-4 text-xs text-teal-100/90 leading-relaxed">
-          ওষুধ হস্তান্তরের আগে রোগীকে ৩টি সহজ প্রশ্ন করুন এবং নিজের ভাষায় উত্তর দিতে বলুন।
-          রোগী সঠিকভাবে বোঝায় সন্তুষ্ট হলে তবেই স্লিপ হস্তান্তর করুন।
-        </p>
-
-        {/* 3 Steps Indicator */}
-        <div className="grid grid-cols-3 gap-2 mt-5">
-          <div
-            className={`p-2.5 rounded-lg border text-center transition-all ${
-              check1 !== 'pending'
-                ? 'bg-teal-800/90 border-teal-500 text-teal-100'
-                : activeStep === 1
-                ? 'bg-white text-teal-950 font-bold border-white'
-                : 'bg-teal-950/40 border-teal-800 text-teal-400'
-            }`}
-          >
-            <div className="text-xs font-semibold">ধাপ ১: সময়সূচি</div>
-            <div className="text-[10px] mt-0.5">
-              {check1 === 'understood' ? '✓ বুঝেছেন' : check1 === 're_explained' ? '⚠️ পুনঃবোঝানো' : 'চলমান'}
-            </div>
-          </div>
-
-          <div
-            className={`p-2.5 rounded-lg border text-center transition-all ${
-              check2 !== 'pending'
-                ? 'bg-teal-800/90 border-teal-500 text-teal-100'
-                : activeStep === 2
-                ? 'bg-white text-teal-950 font-bold border-white'
-                : 'bg-teal-950/40 border-teal-800 text-teal-400'
-            }`}
-          >
-            <div className="text-xs font-semibold">ধাপ ২: মাত্রা ও খাবার</div>
-            <div className="text-[10px] mt-0.5">
-              {check2 === 'understood' ? '✓ বুঝেছেন' : check2 === 're_explained' ? '⚠️ পুনঃবোঝানো' : 'চলমান'}
-            </div>
-          </div>
-
-          <div
-            className={`p-2.5 rounded-lg border text-center transition-all ${
-              check3 !== 'pending'
-                ? 'bg-teal-800/90 border-teal-500 text-teal-100'
-                : activeStep === 3
-                ? 'bg-white text-teal-950 font-bold border-white'
-                : 'bg-teal-950/40 border-teal-800 text-teal-400'
-            }`}
-          >
-            <div className="text-xs font-semibold">ধাপ ৩: মোট মেয়াদ</div>
-            <div className="text-[10px] mt-0.5">
-              {check3 === 'understood' ? '✓ বুঝেছেন' : check3 === 're_explained' ? '⚠️ পুনঃবোঝানো' : 'চলমান'}
+          <div className="text-right shrink-0">
+            <div className="text-xs font-mono text-slate-300">Slip: {slip.slipNumber}</div>
+            <div className="text-sm font-bold text-teal-300 tabular-nums mt-0.5">
+              {resolvedCount} / 3 Checks Resolved
             </div>
           </div>
         </div>
+      </section>
+
+      {/* 3 Concrete Verification Prompts */}
+      <div className="space-y-4">
+        {renderCheckCard(
+          1,
+          'সময় যাচাই',
+          'Timing Check',
+          'রোগীকে জিজ্ঞাসা করুন: প্রতিটি ওষুধ দিনে কখন কখন খাবেন?',
+          <Clock className="w-5 h-5" />,
+          slip.medicines.map((m, i) => (
+            <div key={m.id}>
+              <strong>{toBengaliNumber(i + 1)}. {m.nameBn || m.name}:</strong>{' '}
+              {getSlotsSummaryBn(m.slots)}
+            </div>
+          )),
+          timingCheck
+        )}
+
+        {renderCheckCard(
+          2,
+          'মাত্রা ও খাবার নিয়ম',
+          'Dose & Meal Check',
+          'একবারে কতটা ওষুধ খাবেন, আর খাওয়ার আগে না পরে?',
+          <Utensils className="w-5 h-5" />,
+          slip.medicines.map((m, i) => (
+            <div key={m.id}>
+              <strong>{toBengaliNumber(i + 1)}. {m.nameBn || m.name}:</strong>{' '}
+              {getDoseDisplayBn(m.doseAmount, m.form)} — {getMealTimingLabel(m.mealTiming).bn}
+            </div>
+          )),
+          doseMealCheck
+        )}
+
+        {renderCheckCard(
+          3,
+          'মোট সময়কাল',
+          'Duration Check',
+          'মোট কত দিন এই ওষুধগুলো খেতে হবে?',
+          <CalendarCheck className="w-5 h-5" />,
+          slip.medicines.map((m, i) => (
+            <div key={m.id}>
+              <strong>{toBengaliNumber(i + 1)}. {m.nameBn || m.name}:</strong>{' '}
+              মোট {toBengaliNumber(m.durationDays)} দিন
+              {m.warnings.length > 0 ? ` (${m.warnings[0]})` : ''}
+            </div>
+          )),
+          durationCheck
+        )}
       </div>
 
-      {/* Main Verification Card */}
-      {!isCompleted ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-6">
-          {/* Active Step 1 */}
-          {activeStep === 1 && (
-            <div className="space-y-4">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0 border border-amber-200">
-                  <Clock className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider">
-                    যাচাই পরীক্ষা ১ / ৩
-                  </span>
-                  <h3 className="text-base font-bold text-slate-900 font-bengali">
-                    রোগীকে জিজ্ঞাসা করুন: "ওষুধগুলো আপনি সারাদিনে কখন কখন খাবেন?"
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5 font-mono">
-                    Ask: "At what times of the day will you take these medicines?"
-                  </p>
-                </div>
-              </div>
-
-              {/* Expected Answer Box */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
-                <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">
-                  রোগীর প্রত্যাশিত সঠিক উত্তর (Expected Patient Response):
-                </div>
-                <div className="text-sm font-semibold text-slate-800 font-bengali space-y-1">
-                  {slip.medicines.map((m, i) => (
-                    <div key={i} className="flex items-center gap-2">
-                      <span className="w-4 h-4 rounded-full bg-slate-200 text-slate-700 text-[10px] flex items-center justify-center font-bold">
-                        {toBengaliNumber(i + 1)}
-                      </span>
-                      <span>{m.name}: <strong>{getSlotsSummaryBn(m.slots)}</strong></span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Pharmacist Action Buttons */}
-              <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  onClick={() => handleSelectStatus(1, 'understood')}
-                  className="p-3.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span>সঠিকভাবে বুঝেছেন (Understood - First Pass)</span>
-                </button>
-
-                <button
-                  onClick={() => handleSelectStatus(1, 're_explained')}
-                  className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <AlertCircle className="w-4 h-4 text-amber-600" />
-                  <span>পুনরায় বুঝিয়ে বলা হলো (Needs Re-explanation)</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Active Step 2 */}
-          {activeStep === 2 && (
-            <div className="space-y-4">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0 border border-teal-200">
-                  <Utensils className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="text-[11px] font-bold text-teal-800 uppercase tracking-wider">
-                    যাচাই পরীক্ষা ২ / ৩
-                  </span>
-                  <h3 className="text-base font-bold text-slate-900 font-bengali">
-                    রোগীকে জিজ্ঞাসা করুন: "প্রতিবারে কতটা করে এবং খাওয়ার আগে না পরে খাবেন?"
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5 font-mono">
-                    Ask: "How much dose per intake, and should you take it before or after meals?"
-                  </p>
-                </div>
-              </div>
-
-              {/* Expected Answer Box */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
-                <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">
-                  রোগীর প্রত্যাশিত সঠিক উত্তর (Expected Patient Response):
-                </div>
-                <div className="text-sm font-semibold text-slate-800 font-bengali space-y-1">
-                  {slip.medicines.map((m, i) => (
-                    <div key={i} className="flex items-center gap-2">
-                      <span className="w-4 h-4 rounded-full bg-slate-200 text-slate-700 text-[10px] flex items-center justify-center font-bold">
-                        {toBengaliNumber(i + 1)}
-                      </span>
-                      <span>
-                        {m.name}: <strong>{getDoseDisplayBn(m.doseAmount, m.form)}</strong> — {getMealTimingLabel(m.mealTiming).bn}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Pharmacist Action Buttons */}
-              <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  onClick={() => handleSelectStatus(2, 'understood')}
-                  className="p-3.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span>সঠিকভাবে বুঝেছেন (Understood - First Pass)</span>
-                </button>
-
-                <button
-                  onClick={() => handleSelectStatus(2, 're_explained')}
-                  className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <AlertCircle className="w-4 h-4 text-amber-600" />
-                  <span>পুনরায় বুঝিয়ে বলা হলো (Needs Re-explanation)</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Active Step 3 */}
-          {activeStep === 3 && (
-            <div className="space-y-4">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0 border border-indigo-200">
-                  <CalendarCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="text-[11px] font-bold text-indigo-800 uppercase tracking-wider">
-                    যাচাই পরীক্ষা ৩ / ৩
-                  </span>
-                  <h3 className="text-base font-bold text-slate-900 font-bengali">
-                    রোগীকে জিজ্ঞাসা করুন: "ওষুধগুলো কতদিন টানা খেতে হবে এবং কেন কোর্স শেষ করা আবশ্যক?"
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5 font-mono">
-                    Ask: "For how many days will you take this, and why must you complete the course?"
-                  </p>
-                </div>
-              </div>
-
-              {/* Expected Answer Box */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
-                <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">
-                  রোগীর প্রত্যাশিত সঠিক উত্তর (Expected Patient Response):
-                </div>
-                <div className="text-sm font-semibold text-slate-800 font-bengali space-y-1">
-                  {slip.medicines.map((m, i) => (
-                    <div key={i} className="flex items-center gap-2">
-                      <span className="w-4 h-4 rounded-full bg-slate-200 text-slate-700 text-[10px] flex items-center justify-center font-bold">
-                        {toBengaliNumber(i + 1)}
-                      </span>
-                      <span>
-                        {m.name}: মোট <strong>{toBengaliNumber(m.durationDays)} দিন</strong> (সুস্থ লাগলেও কোর্স ছাড়বেন না)
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Pharmacist Action Buttons */}
-              <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  onClick={() => handleSelectStatus(3, 'understood')}
-                  className="p-3.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span>সঠিকভাবে বুঝেছেন (Understood - First Pass)</span>
-                </button>
-
-                <button
-                  onClick={() => handleSelectStatus(3, 're_explained')}
-                  className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <AlertCircle className="w-4 h-4 text-amber-600" />
-                  <span>পুনরায় বুঝিয়ে বলা হলো (Needs Re-explanation)</span>
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      ) : (
-        /* Completed Celebration & Unlocked Badge */
-        <div className="bg-white border-2 border-emerald-500 rounded-2xl p-6 text-center space-y-5 shadow-sm">
-          <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto shadow-inner">
-            <ShieldCheck className="w-10 h-10" />
-          </div>
-
-          <div className="space-y-1">
-            <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-900 uppercase tracking-wider inline-flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-              টিচ-ব্যাক যাচাই সফল (Teach-Back Protocol Verified)
-            </span>
-            <h3 className="text-xl font-bold text-slate-900 font-bengali pt-1">
-              রোগী সমস্ত সেবনবিধি সঠিকভাবে অনুধাবন করেছেন
-            </h3>
-            <p className="text-xs text-slate-500 max-w-md mx-auto">
-              ক্লিনিকাল যাচাইকরণ সম্পন্ন হয়েছে। স্লিপটিতে "Teach-Back Verified" সিল যুক্ত করা হয়েছে এবং চূড়ান্ত প্রিন্ট আনলক করা হয়েছে।
-            </p>
-          </div>
-
-          {/* Summary checklist */}
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 max-w-md mx-auto text-left text-xs space-y-2">
-            <div className="flex items-center justify-between">
-              <span>১. সেবনের সময়সূচি (Timing):</span>
-              <span className="font-semibold text-emerald-700">
-                {check1 === 'understood' ? 'বুঝেছেন (১ম চেষ্টা)' : 'পুনঃবোঝানো ও নিশ্চিত'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span>২. মাত্রা ও খাবার নিয়ম (Dose & Meals):</span>
-              <span className="font-semibold text-emerald-700">
-                {check2 === 'understood' ? 'বুঝেছেন (১ম চেষ্টা)' : 'পুনঃবোঝানো ও নিশ্চিত'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span>৩. কোর্সের মেয়াদ (Duration):</span>
-              <span className="font-semibold text-emerald-700">
-                {check3 === 'understood' ? 'বুঝেছেন (১ম চেষ্টা)' : 'পুনঃবোঝানো ও নিশ্চিত'}
-              </span>
+      {/* Completion Seal & Return Action */}
+      {allResolved ? (
+        <section className="bg-[#F0FDF4] border-2 border-[#15803D] rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="w-7 h-7 text-[#15803D] shrink-0 mt-0.5" />
+            <div>
+              <h3 className="text-base font-bold text-[#15803D]">
+                Teach-Back Verified Seal Unlocked (যাচাইকৃত ও রোগীকে বোঝানো হয়েছে)
+              </h3>
+              <p className="text-xs text-slate-700 mt-0.5">
+                Anonymous session metrics have been recorded locally. Return to the Bengali Slip to print the verified A5 copy.
+              </p>
             </div>
           </div>
 
-          {/* Exit and Print Action */}
-          <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+          <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={onExit}
-              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white transition-colors shadow-xs"
-            >
-              <span>যাচাইকৃত বাংলা স্লিপে ফিরুন (View Verified Slip)</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-
-            <button
+              type="button"
               onClick={handleReset}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold bg-white border border-[#CBD5E1] text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>পুনরায় টেস্ট করুন (Retest)</span>
+              <span>Re-run</span>
+            </button>
+            <button
+              type="button"
+              onClick={onExitToSlip}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-md text-xs font-bold bg-[#0B2545] hover:bg-[#071A33] text-white cursor-pointer"
+            >
+              <span>Return to Verified Slip & Print</span>
+              <ArrowRight className="w-4 h-4" />
             </button>
           </div>
+        </section>
+      ) : (
+        <div className="flex items-center justify-between pt-2">
+          <button
+            type="button"
+            onClick={onExitToSlip}
+            className="text-xs font-semibold text-[#0B2545] hover:underline cursor-pointer"
+          >
+            ← Back to Bengali Slip
+          </button>
+          <span className="text-xs text-slate-500">
+            Resolve all 3 checks above to unlock the Teach-Back Verified seal.
+          </span>
         </div>
       )}
-
-      {/* Cancel or Back */}
-      <div className="flex items-center justify-center">
-        <button
-          onClick={onExit}
-          className="text-xs text-slate-500 hover:text-slate-800 underline"
-        >
-          টিচ-ব্যাক স্ক্রিন বন্ধ করে স্লিপে ফিরে যান
-        </button>
-      </div>
     </div>
   );
 };

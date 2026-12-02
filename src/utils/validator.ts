@@ -1,141 +1,111 @@
 import { MedicineEntry } from '../types/prescription';
+import { isCompatibleFormAndDose } from './bengali';
 
-export interface ValidationError {
-  medicineIndex: number;
-  medicineName: string;
-  field: string;
-  messageEn: string;
-  messageBn: string;
+export interface DeterministicCheckItem {
+  id:
+    | 'name'
+    | 'form_dose'
+    | 'time_slots'
+    | 'meal_rule'
+    | 'duration'
+    | 'no_ambiguity'
+    | 'pharmacist_verified';
+  labelEn: string;
+  labelBn: string;
+  passed: boolean;
+  detail?: string;
 }
 
-export function validateMedicine(med: MedicineEntry, index: number): ValidationError[] {
-  const errors: ValidationError[] = [];
-  const medDisplay = med.name.trim() || `ওষুধ #${index + 1}`;
-
-  // 1. Name Check
-  if (!med.name.trim() || med.name.trim().length < 2) {
-    errors.push({
-      medicineIndex: index,
-      medicineName: medDisplay,
-      field: 'name',
-      messageEn: 'Medicine name is required (min 2 characters)',
-      messageBn: 'ওষুধের সঠিক নাম লেখা আবশ্যক',
-    });
-  }
-
-  // 2. Form Check
-  if (!med.form) {
-    errors.push({
-      medicineIndex: index,
-      medicineName: medDisplay,
-      field: 'form',
-      messageEn: 'Medicine form (Tablet/Capsule/Syrup/Drops) must be selected',
-      messageBn: 'ওষুধের ধরন (ট্যাবলেট/সিরাপ ইত্যাদি) নির্বাচন করুন',
-    });
-  }
-
-  // 3. Dose Amount Check
-  const numDose = parseFloat(med.doseAmount);
-  if (!med.doseAmount || isNaN(numDose) || numDose <= 0) {
-    errors.push({
-      medicineIndex: index,
-      medicineName: medDisplay,
-      field: 'doseAmount',
-      messageEn: 'Valid dosage amount per intake is required',
-      messageBn: 'প্রতি বারের সঠিক মাত্রা (ডোজ) নির্দিষ্ট করুন',
-    });
-  }
-
-  // 4. Time Slots Check (At least one must be active)
-  const hasSlot = med.slots.morning || med.slots.afternoon || med.slots.evening || med.slots.night;
-  if (!hasSlot) {
-    errors.push({
-      medicineIndex: index,
-      medicineName: medDisplay,
-      field: 'slots',
-      messageEn: 'At least one time-of-day slot (Morning/Afternoon/Evening/Night) must be toggled on',
-      messageBn: 'দিনে অন্তত একটি সেবনের সময় (সকাল/দুপুর/বিকেল/রাত) নির্বাচন করুন',
-    });
-  }
-
-  // 5. Meal Timing Check (Strict: No default pre-selected)
-  if (!med.mealTiming) {
-    errors.push({
-      medicineIndex: index,
-      medicineName: medDisplay,
-      field: 'mealTiming',
-      messageEn: 'Meal relation timing must be explicitly selected (Before/After/With Food/Anytime)',
-      messageBn: 'খাওয়ার নিয়ম (খাওয়ার আগে/পরে/সাথে) নির্দিষ্ট করুন',
-    });
-  }
-
-  // 6. Duration Check
-  if (!med.durationDays || med.durationDays < 1 || med.durationDays > 90) {
-    errors.push({
-      medicineIndex: index,
-      medicineName: medDisplay,
-      field: 'durationDays',
-      messageEn: 'Duration must be between 1 and 90 days',
-      messageBn: 'মোট কত দিন খেতে হবে (১ থেকে ৯০ দিন) তা লিখুন',
-    });
-  }
-
-  // 7. Pharmacist Verification Checkbox
-  if (!med.pharmacistVerified) {
-    errors.push({
-      medicineIndex: index,
-      medicineName: medDisplay,
-      field: 'pharmacistVerified',
-      messageEn: 'Mandatory Pharmacist Verification checkbox must be confirmed',
-      messageBn: 'ফার্মাসিস্ট দ্বারা যাচাইকরণ নিশ্চিত করুন (চেকবক্স টিক দিন)',
-    });
-  }
-
-  return errors;
-}
-
-export function validatePrescription(medicines: MedicineEntry[]): {
+export interface ValidationReport {
   isValid: boolean;
-  errors: ValidationError[];
-} {
-  if (medicines.length === 0) {
-    return {
-      isValid: false,
-      errors: [
-        {
-          medicineIndex: -1,
-          medicineName: 'Prescription Slip',
-          field: 'medicines',
-          messageEn: 'At least 1 medicine must be added (maximum 5)',
-          messageBn: 'অন্তত ১টি ওষুধ যোগ করতে হবে (সর্বোচ্চ ৫টি)',
-        },
-      ],
-    };
-  }
+  checks: DeterministicCheckItem[];
+}
 
-  if (medicines.length > 5) {
-    return {
-      isValid: false,
-      errors: [
-        {
-          medicineIndex: -1,
-          medicineName: 'Prescription Slip',
-          field: 'medicines',
-          messageEn: 'Maximum 5 medicines allowed per patient slip for safe comprehension',
-          messageBn: 'নিরাপদ বোঝার স্বার্থে একটি স্লিপে সর্বোচ্চ ৫টি ওষুধ রাখা যাবে',
-        },
-      ],
-    };
-  }
+export function evaluateDeterministicChecks(
+  medicines: MedicineEntry[],
+  isAmbiguousFlagged: boolean,
+  globalVerified: boolean
+): ValidationReport {
+  const hasMedicines = medicines.length >= 1 && medicines.length <= 5;
 
-  const allErrors: ValidationError[] = [];
-  medicines.forEach((med, idx) => {
-    const medErrors = validateMedicine(med, idx);
-    allErrors.push(...medErrors);
-  });
+  const allNamesValid =
+    hasMedicines && medicines.every((m) => m.name.trim().length >= 2);
+
+  const allFormDoseCompatible =
+    hasMedicines &&
+    medicines.every((m) => Boolean(m.form) && isCompatibleFormAndDose(m.form, m.doseAmount));
+
+  const allHaveTimeSlot =
+    hasMedicines &&
+    medicines.every(
+      (m) => m.slots.morning || m.slots.afternoon || m.slots.evening || m.slots.night
+    );
+
+  const allHaveMealRule =
+    hasMedicines && medicines.every((m) => m.mealTiming !== '');
+
+  const allHaveValidDuration =
+    hasMedicines &&
+    medicines.every(
+      (m) => Number.isInteger(m.durationDays) && m.durationDays >= 1 && m.durationDays <= 90
+    );
+
+  const noAmbiguity = !isAmbiguousFlagged;
+
+  const checks: DeterministicCheckItem[] = [
+    {
+      id: 'name',
+      labelEn: 'Medicine Name',
+      labelBn: 'ওষুধের সঠিক নাম',
+      passed: allNamesValid,
+      detail: allNamesValid ? 'All entries named' : 'Enter name for every medicine',
+    },
+    {
+      id: 'form_dose',
+      labelEn: 'Compatible Form & Dose',
+      labelBn: 'সঠিক ধরন ও মাত্রা',
+      passed: allFormDoseCompatible,
+      detail: allFormDoseCompatible ? 'Units constrained & valid' : 'Select valid dose for form',
+    },
+    {
+      id: 'time_slots',
+      labelEn: '≥1 Explicit Time Slot',
+      labelBn: 'অন্তত ১টি নির্ধারিত সময়',
+      passed: allHaveTimeSlot,
+      detail: allHaveTimeSlot ? 'Time slots explicitly set' : 'Toggle ≥1 time slot per medicine',
+    },
+    {
+      id: 'meal_rule',
+      labelEn: 'Meal Rule Selected',
+      labelBn: 'খাবার নিয়ম নির্বাচিত',
+      passed: allHaveMealRule,
+      detail: allHaveMealRule ? 'No unverified default' : 'Choose Before/After/With/Any Time',
+    },
+    {
+      id: 'duration',
+      labelEn: 'Valid Duration (1–90 days)',
+      labelBn: 'সঠিক মেয়াদ (১–৯০ দিন)',
+      passed: allHaveValidDuration,
+      detail: allHaveValidDuration ? 'Integer days confirmed' : 'Duration must be 1–90 days',
+    },
+    {
+      id: 'no_ambiguity',
+      labelEn: 'No Ambiguity Flag',
+      labelBn: 'কোনো অস্পষ্টতা নেই',
+      passed: noAmbiguity,
+      detail: noAmbiguity ? 'No prescriber referral active' : 'Blocked for prescriber clarification',
+    },
+    {
+      id: 'pharmacist_verified',
+      labelEn: 'Pharmacist Verified (Reg. 9.3)',
+      labelBn: 'ফার্মাসিস্ট যাচাইকৃত',
+      passed: globalVerified,
+      detail: globalVerified ? 'Verified against Rx' : 'Confirm Reg. 9.3 verification box',
+    },
+  ];
 
   return {
-    isValid: allErrors.length === 0,
-    errors: allErrors,
+    isValid: checks.every((c) => c.passed),
+    checks,
   };
 }
