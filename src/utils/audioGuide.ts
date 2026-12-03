@@ -1,34 +1,55 @@
 import { MedicineEntry } from '../types/prescription';
 import { toBengaliNumber, getDoseDisplayBn, getMealTimingLabel } from './bengali';
 
+export type ClipPlaybackStatus = 'queued' | 'playing' | 'played' | 'fallback';
+
+export interface ExpectedAudioClip {
+  id: string;
+  filename: string;
+  labelBn: string;
+  meaningEn: string;
+}
+
+export const EXPECTED_AUDIO_CLIPS: ExpectedAudioClip[] = [
+  { id: 'sokal', filename: 'sokal.mp3', labelBn: 'সকালে', meaningEn: 'In the morning' },
+  { id: 'dupur', filename: 'dupur.mp3', labelBn: 'দুপুরে', meaningEn: 'In the afternoon' },
+  { id: 'bikel', filename: 'bikel.mp3', labelBn: 'বিকেলে', meaningEn: 'In the evening' },
+  { id: 'raat', filename: 'raat.mp3', labelBn: 'রাতে', meaningEn: 'At night' },
+  { id: 'ordhek', filename: 'ordhek.mp3', labelBn: 'অর্ধেক', meaningEn: 'Half' },
+  { id: 'ekti', filename: 'ekti.mp3', labelBn: 'একটি', meaningEn: 'One' },
+  { id: 'duti', filename: 'duti.mp3', labelBn: 'দুটি', meaningEn: 'Two' },
+  { id: 'panch_ml', filename: 'panch_ml.mp3', labelBn: 'পাঁচ মিলি', meaningEn: '5 mL' },
+  { id: 'dosh_ml', filename: 'dosh_ml.mp3', labelBn: 'দশ মিলি', meaningEn: '10 mL' },
+  { id: 'tablet', filename: 'tablet.mp3', labelBn: 'ট্যাবলেট', meaningEn: 'Tablet' },
+  { id: 'capsule', filename: 'capsule.mp3', labelBn: 'ক্যাপসুল', meaningEn: 'Capsule' },
+  { id: 'syrup', filename: 'syrup.mp3', labelBn: 'সিরাপ', meaningEn: 'Syrup' },
+  { id: 'khawar_age', filename: 'khawar_age.mp3', labelBn: 'খাওয়ার আগে', meaningEn: 'Before food' },
+  { id: 'khawar_pore', filename: 'khawar_pore.mp3', labelBn: 'খাওয়ার পরে', meaningEn: 'After food' },
+  { id: 'je_kono_somoy', filename: 'je_kono_somoy.mp3', labelBn: 'যেকোনো সময়', meaningEn: 'Any time' },
+  { id: 'khaben', filename: 'khaben.mp3', labelBn: 'খাবেন', meaningEn: 'Take / consume' },
+];
+
+export const CLIP_TO_BENGALI: Record<string, string> = Object.fromEntries(
+  EXPECTED_AUDIO_CLIPS.map((c) => [c.id, c.labelBn])
+);
+
 export interface AudioGuideStep {
   id: string;
   medicineIndex: number;
   phraseBn: string;
   phraseEn: string;
   tokensBn: string[];
+  clipIds: string[];
   clipFiles: string[];
   durationMs: number;
 }
 
-export const CLIP_TO_BENGALI: Record<string, string> = {
-  sokal: 'সকালে',
-  dupur: 'দুপুরে',
-  bikel: 'বিকেলে',
-  raat: 'রাতে',
-  ordhek: 'অর্ধেক',
-  ekti: 'একটি',
-  duti: 'দুটি',
-  panch_ml: 'পাঁচ মিলি',
-  dosh_ml: 'দশ মিলি',
-  tablet: 'ট্যাবলেট',
-  capsule: 'ক্যাপসুল',
-  syrup: 'সিরাপ',
-  khawar_age: 'খাওয়ার আগে',
-  khawar_pore: 'খাওয়ার পরে',
-  je_kono_somoy: 'যেকোনো সময়',
-  khaben: 'খাবেন',
-};
+export function resolveAudioUrl(filename: string): string {
+  if (typeof window !== 'undefined' && window.location) {
+    return new URL(`./audio/${filename}`, window.location.href).href;
+  }
+  return `./audio/${filename}`;
+}
 
 export function buildMedicineClipIds(med: MedicineEntry): string[] {
   const clips: string[] = [];
@@ -47,9 +68,11 @@ export function buildMedicineClipIds(med: MedicineEntry): string[] {
   if (med.form === 'tablet') clips.push('tablet');
   else if (med.form === 'capsule') clips.push('capsule');
   else if (med.form === 'syrup') clips.push('syrup');
+  else if (med.form === 'drops') clips.push('drops');
 
   if (med.mealTiming === 'before_meal') clips.push('khawar_age');
   else if (med.mealTiming === 'after_meal') clips.push('khawar_pore');
+  else if (med.mealTiming === 'with_meal') clips.push('khawar_sathe');
   else if (med.mealTiming === 'anytime') clips.push('je_kono_somoy');
 
   clips.push('khaben');
@@ -69,9 +92,15 @@ export function generateStepForMedicine(med: MedicineEntry, idx: number): AudioG
   if (med.slots.evening) slotsList.push('বিকেলে');
   if (med.slots.night) slotsList.push('রাতে');
 
+  const extraLabelMap: Record<string, string> = {
+    ...CLIP_TO_BENGALI,
+    drops: 'ফোঁটা',
+    khawar_sathe: 'খাওয়ার সাথে',
+  };
+
   const tokensBn = [
     `${toBengaliNumber(idx + 1)} নম্বর ওষুধ: ${medLabel}`,
-    ...clipIds.map((id) => CLIP_TO_BENGALI[id] || id),
+    ...clipIds.map((id) => extraLabelMap[id] || id),
     `মোট ${durationBn} দিন`,
   ];
 
@@ -81,6 +110,7 @@ export function generateStepForMedicine(med: MedicineEntry, idx: number): AudioG
     phraseBn: `${toBengaliNumber(idx + 1)}. ${medLabel} — ${slotsList.join(', ')} · ${doseLabel} · ${meal.bn} · মোট ${durationBn} দিন`,
     phraseEn: `${med.name} — ${doseLabel}, ${meal.en}, ${med.durationDays} days`,
     tokensBn,
+    clipIds,
     clipFiles: clipIds.map((id) => `${id}.mp3`),
     durationMs: Math.max(4000, tokensBn.length * 750),
   };
@@ -90,66 +120,113 @@ export function generateAudioGuideSteps(medicines: MedicineEntry[]): AudioGuideS
   return medicines.map((med, idx) => generateStepForMedicine(med, idx));
 }
 
-// Try sequential playback of ./audio/<clip>.mp3; resolves false gracefully if audio files are not present yet
-export async function playModularClipSequence(
-  clipFiles: string[],
-  signal: AbortSignal,
-  onClipIndex?: (index: number) => void
-): Promise<boolean> {
-  if (!clipFiles || clipFiles.length === 0) return false;
+async function tryPlayAudioFile(filename: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return false;
+  return new Promise<boolean>((resolve) => {
+    try {
+      const url = resolveAudioUrl(filename);
+      const audio = new Audio(url);
+      let settled = false;
 
-  for (let i = 0; i < clipFiles.length; i++) {
-    if (signal.aborted) return true;
-    if (onClipIndex) onClipIndex(i);
-    const filename = clipFiles[i];
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        audio.onended = null;
+        audio.onerror = null;
+        resolve(ok);
+      };
 
-    const played = await new Promise<boolean>((resolve) => {
-      try {
-        const audio = new Audio(`./audio/${filename}`);
-        let settled = false;
+      const onAbort = () => {
+        audio.pause();
+        audio.src = '';
+        finish(false);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
 
-        const finish = (ok: boolean) => {
-          if (settled) return;
-          settled = true;
-          audio.onended = null;
-          audio.onerror = null;
-          resolve(ok);
-        };
+      audio.onended = () => {
+        signal.removeEventListener('abort', onAbort);
+        finish(true);
+      };
+      audio.onerror = () => {
+        signal.removeEventListener('abort', onAbort);
+        finish(false);
+      };
 
-        const onAbort = () => {
-          audio.pause();
-          audio.src = '';
-          finish(true);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-
-        audio.onended = () => {
-          signal.removeEventListener('abort', onAbort);
-          finish(true);
-        };
-        audio.onerror = () => {
-          signal.removeEventListener('abort', onAbort);
-          finish(false);
-        };
-
-        audio.play().catch(() => {
-          signal.removeEventListener('abort', onAbort);
-          finish(false);
-        });
-      } catch {
-        resolve(false);
-      }
-    });
-
-    if (!played) {
-      return false;
+      audio.play().catch(() => {
+        signal.removeEventListener('abort', onAbort);
+        finish(false);
+      });
+    } catch {
+      resolve(false);
     }
-  }
-
-  return true;
+  });
 }
 
-// Gentle Web Audio chime (100% offline, zero external files)
+// Plays one clip file, automatically checking shokal.mp3 alias for sokal.mp3, or falls back to speech/visual timing
+export async function playSingleClipWithFallback(
+  filename: string,
+  fallbackTextBn: string,
+  signal: AbortSignal
+): Promise<'played' | 'fallback'> {
+  if (signal.aborted) return 'fallback';
+
+  let ok = await tryPlayAudioFile(filename, signal);
+  if (!ok && filename === 'sokal.mp3' && !signal.aborted) {
+    ok = await tryPlayAudioFile('shokal.mp3', signal);
+  }
+
+  if (ok) {
+    return 'played';
+  }
+
+  if (signal.aborted) return 'fallback';
+
+  // Missing file or blocked autoplay -> visual + speech fallback
+  playChime(523.25, 'sine', 0.14);
+  speakBengali(fallbackTextBn);
+
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, 750);
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+
+  return 'fallback';
+}
+
+export async function probeAvailableAudioClips(): Promise<Record<string, boolean>> {
+  const results: Record<string, boolean> = {};
+
+  await Promise.all(
+    EXPECTED_AUDIO_CLIPS.map(async (clip) => {
+      try {
+        const res = await fetch(resolveAudioUrl(clip.filename), { method: 'HEAD' });
+        if (res.ok) {
+          results[clip.id] = true;
+          return;
+        }
+        if (clip.id === 'sokal') {
+          const aliasRes = await fetch(resolveAudioUrl('shokal.mp3'), { method: 'HEAD' });
+          results[clip.id] = aliasRes.ok;
+          return;
+        }
+        results[clip.id] = false;
+      } catch {
+        results[clip.id] = false;
+      }
+    })
+  );
+
+  return results;
+}
+
 export function playChime(freq = 523.25, type: OscillatorType = 'sine', duration = 0.18): void {
   try {
     const AudioContextClass =

@@ -16,8 +16,10 @@ import {
 import {
   generateAudioGuideSteps,
   AudioGuideStep,
-  playModularClipSequence,
-  speakBengali,
+  ClipPlaybackStatus,
+  EXPECTED_AUDIO_CLIPS,
+  playSingleClipWithFallback,
+  probeAvailableAudioClips,
   playChime,
 } from '../utils/audioGuide';
 import {
@@ -30,6 +32,9 @@ import {
   AlertTriangle,
   ArrowRight,
   Lock,
+  CheckCircle2,
+  FileAudio,
+  X,
 } from 'lucide-react';
 
 interface BengaliVisualSlipProps {
@@ -47,24 +52,36 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
   const [audioSteps, setAudioSteps] = useState<AudioGuideStep[]>([]);
   const [currentStepIndex, setCurrentStepIndex] = useState<number>(-1);
   const [activeTokenIndex, setActiveTokenIndex] = useState<number>(-1);
-  const [audioStatusMode, setAudioStatusMode] = useState<'idle' | 'mp3' | 'visual_fallback'>('idle');
+  const [clipStatuses, setClipStatuses] = useState<ClipPlaybackStatus[]>([]);
+  const [sequenceFinished, setSequenceFinished] = useState<boolean>(false);
 
-  const tokenIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const stepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 16-clip audit modal state
+  const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
+  const [clipAvailability, setClipAvailability] = useState<Record<string, boolean>>({});
+  const [auditTestStatus, setAuditTestStatus] = useState<
+    Record<string, 'idle' | 'playing' | 'played' | 'fallback'>
+  >({});
+
   const abortControllerRef = useRef<AbortController | null>(null);
-  const mp3MissingRef = useRef<boolean>(false);
+  const auditAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setAudioSteps(generateAudioGuideSteps(slip.medicines));
   }, [slip]);
 
+  // Probe available ./audio/*.mp3 clips on mount
+  useEffect(() => {
+    let active = true;
+    void probeAvailableAudioClips().then((res) => {
+      if (active) setClipAvailability(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const stopPlayback = () => {
     setIsPlayingAudio(false);
-    setCurrentStepIndex(-1);
-    setActiveTokenIndex(-1);
-    setAudioStatusMode('idle');
-    if (tokenIntervalRef.current) clearInterval(tokenIntervalRef.current);
-    if (stepTimerRef.current) clearTimeout(stepTimerRef.current);
     if (abortControllerRef.current) abortControllerRef.current.abort();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -74,6 +91,7 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
   useEffect(() => {
     return () => {
       stopPlayback();
+      if (auditAbortRef.current) auditAbortRef.current.abort();
     };
   }, []);
 
@@ -82,6 +100,7 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
     if (steps.length === 0) return;
 
     stopPlayback();
+    setSequenceFinished(false);
     setIsPlayingAudio(true);
 
     const controller = new AbortController();
@@ -95,66 +114,75 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
       const step = steps[idx];
       setCurrentStepIndex(idx);
       setActiveTokenIndex(0);
-      playChime(523.25, 'sine', 0.14);
+      setClipStatuses(step.clipFiles.map(() => 'queued'));
+      playChime(523.25, 'sine', 0.12);
 
-      // 1. Try ./audio/<clip>.mp3 sequentially unless previously marked unavailable
-      let playedMp3 = false;
-      if (!mp3MissingRef.current && step.clipFiles.length > 0) {
-        setAudioStatusMode('mp3');
-        playedMp3 = await playModularClipSequence(step.clipFiles, controller.signal, (clipIdx) => {
-          setActiveTokenIndex(Math.min(clipIdx + 1, step.tokensBn.length - 1));
-        });
-        if (!playedMp3) {
-          mp3MissingRef.current = true;
-        }
+      // Brief pause on medicine title token (token 0)
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 450);
+        controller.signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true }
+        );
+      });
+
+      for (let cIdx = 0; cIdx < step.clipFiles.length; cIdx++) {
+        if (controller.signal.aborted) break;
+
+        const filename = step.clipFiles[cIdx];
+        const tokenLabel = step.tokensBn[cIdx + 1] || filename;
+
+        setActiveTokenIndex(cIdx + 1);
+        setClipStatuses((prev) =>
+          prev.map((st, i) => (i === cIdx ? 'playing' : st))
+        );
+
+        const outcome = await playSingleClipWithFallback(
+          filename,
+          tokenLabel,
+          controller.signal
+        );
+
+        if (controller.signal.aborted) break;
+
+        setClipStatuses((prev) =>
+          prev.map((st, i) => (i === cIdx ? outcome : st))
+        );
       }
 
-      if (controller.signal.aborted) break;
-
-      // 2. Graceful visual karaoke fallback + optional local Bengali TTS
-      if (!playedMp3) {
-        setAudioStatusMode('visual_fallback');
-        speakBengali(step.phraseBn);
-
-        const totalTokens = step.tokensBn.length;
-        const perTokenMs = 700;
-
+      if (!controller.signal.aborted) {
+        // Highlight trailing duration token briefly
+        setActiveTokenIndex(step.tokensBn.length - 1);
         await new Promise<void>((resolve) => {
-          let tokenIdx = 0;
-          setActiveTokenIndex(0);
-
-          if (tokenIntervalRef.current) clearInterval(tokenIntervalRef.current);
-          tokenIntervalRef.current = setInterval(() => {
-            tokenIdx += 1;
-            if (tokenIdx < totalTokens) {
-              setActiveTokenIndex(tokenIdx);
-            }
-          }, perTokenMs);
-
-          const onAbort = () => {
-            if (tokenIntervalRef.current) clearInterval(tokenIntervalRef.current);
-            if (stepTimerRef.current) clearTimeout(stepTimerRef.current);
-            resolve();
-          };
-          controller.signal.addEventListener('abort', onAbort, { once: true });
-
-          stepTimerRef.current = setTimeout(() => {
-            controller.signal.removeEventListener('abort', onAbort);
-            if (tokenIntervalRef.current) clearInterval(tokenIntervalRef.current);
-            resolve();
-          }, totalTokens * perTokenMs + 400);
+          const timer = setTimeout(resolve, 450);
+          controller.signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true }
+          );
         });
       }
     }
 
     if (!controller.signal.aborted) {
-      stopPlayback();
+      setIsPlayingAudio(false);
+      setSequenceFinished(true);
     }
   };
 
   const handlePlayFull = () => {
     if (isPlayingAudio) {
       stopPlayback();
+      setCurrentStepIndex(-1);
+      setActiveTokenIndex(-1);
+      setClipStatuses([]);
     } else {
       void playSequenceFrom(0, false);
     }
@@ -163,8 +191,27 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
   const handlePlaySingleMedicine = (medIndex: number) => {
     if (isPlayingAudio && currentStepIndex === medIndex) {
       stopPlayback();
+      setCurrentStepIndex(-1);
+      setActiveTokenIndex(-1);
+      setClipStatuses([]);
     } else {
       void playSequenceFrom(medIndex, true);
+    }
+  };
+
+  const handleTestAuditClip = async (clipId: string, filename: string, labelBn: string) => {
+    if (auditAbortRef.current) auditAbortRef.current.abort();
+    const controller = new AbortController();
+    auditAbortRef.current = controller;
+
+    setAuditTestStatus((prev) => ({ ...prev, [clipId]: 'playing' }));
+    const outcome = await playSingleClipWithFallback(filename, labelBn, controller.signal);
+
+    if (!controller.signal.aborted) {
+      setAuditTestStatus((prev) => ({ ...prev, [clipId]: outcome }));
+      if (outcome === 'played') {
+        setClipAvailability((prev) => ({ ...prev, [clipId]: true }));
+      }
     }
   };
 
@@ -174,6 +221,18 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
 
   const isVerified = slip.teachBackStatus === 'verified';
   const currentStep = currentStepIndex >= 0 ? audioSteps[currentStepIndex] : null;
+  const availableCount = Object.values(clipAvailability).filter(Boolean).length;
+  const hasAnyFallback = clipStatuses.includes('fallback');
+
+  const overallPlaybackBadge = isPlayingAudio
+    ? hasAnyFallback
+      ? 'Missing file — using visual/speech fallback'
+      : 'Playing'
+    : sequenceFinished
+    ? hasAnyFallback
+      ? 'Missing file — using visual/speech fallback'
+      : 'Played'
+    : 'Ready';
 
   return (
     <div className="space-y-6">
@@ -185,7 +244,7 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
             : 'bg-[#FFFBEB] border-[#FCD34D] text-[#B45309]'
         }`}
       >
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             {isVerified ? (
               <ShieldCheck className="w-6 h-6 text-[#15803D] shrink-0 mt-0.5" />
@@ -215,6 +274,19 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Compact Recorded Audio Clips (16/16) Audit Badge */}
+            <button
+              type="button"
+              onClick={() => setShowAuditModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-bold bg-white text-[#0B2545] border border-[#CBD5E1] hover:bg-slate-50 transition-colors cursor-pointer"
+              title="Inspect and test all 16 recorded Bengali voice clips"
+            >
+              <FileAudio className="w-4 h-4 text-[#0F766E]" />
+              <span>
+                Recorded Audio Clips ({availableCount}/{EXPECTED_AUDIO_CLIPS.length})
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={handlePlayFull}
@@ -232,7 +304,7 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
               ) : (
                 <>
                   <Volume2 className="w-4 h-4 text-[#0F766E]" />
-                  <span>Play Bengali Audio (Play Full Schedule)</span>
+                  <span>Play Bengali Audio (Full Schedule)</span>
                 </>
               )}
             </button>
@@ -259,7 +331,6 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
           </div>
         </div>
 
-        {/* Locked Print Note if not yet verified */}
         {!isVerified && (
           <div className="mt-3 pt-2.5 border-t border-[#FCD34D]/60 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 font-medium">
@@ -277,25 +348,43 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
         )}
       </div>
 
-      {/* Karaoke-Style Bengali Audio Reading Bar */}
+      {/* Live Bengali Audio Player & Clip Sequence Proof Panel */}
       {currentStep && (
         <div className="bg-[#0B2545] text-white border border-[#071A33] rounded-lg p-4 space-y-3 no-print">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-teal-300">
-              {audioStatusMode === 'mp3'
-                ? 'Playing modular Bengali voice clips (./audio/*.mp3)'
-                : 'Visual audio guide active — add MP3 clips to /public/audio/ for voice playback'}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-teal-300">
+                Modular Bengali Voice Playback
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                  overallPlaybackBadge === 'Playing'
+                    ? 'bg-[#0F766E] text-white'
+                    : overallPlaybackBadge === 'Played'
+                    ? 'bg-[#15803D] text-white'
+                    : 'bg-[#B45309] text-white'
+                }`}
+              >
+                Status: {overallPlaybackBadge}
+              </span>
             </div>
+
             <button
               type="button"
-              onClick={stopPlayback}
+              onClick={() => {
+                stopPlayback();
+                setCurrentStepIndex(-1);
+                setActiveTokenIndex(-1);
+                setClipStatuses([]);
+              }}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#071A33] hover:bg-slate-800 text-xs text-slate-200 cursor-pointer"
             >
               <VolumeX className="w-3.5 h-3.5" />
-              <span>Stop</span>
+              <span>Close Player</span>
             </button>
           </div>
 
+          {/* Active Bengali Phrase Highlighting */}
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {currentStep.tokensBn.map((token, tIdx) => {
               const isHighlighted = tIdx === activeTokenIndex;
@@ -316,8 +405,41 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
             })}
           </div>
 
-          <div className="text-[11px] font-mono text-slate-300 pt-1">
-            Clip sequence: {currentStep.clipFiles.join(' → ')}
+          {/* Exact Clip Sequence with Live Per-Clip Status */}
+          <div className="pt-2 border-t border-slate-700/80 space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-300">
+              Active Clip Sequence ({currentStep.clipFiles.join(' • ')}):
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {currentStep.clipFiles.map((file, cIdx) => {
+                const status = clipStatuses[cIdx] || 'queued';
+                const statusLabel =
+                  status === 'playing'
+                    ? 'Playing'
+                    : status === 'played'
+                    ? 'Played'
+                    : status === 'fallback'
+                    ? 'Missing file — using visual/speech fallback'
+                    : 'Queued';
+                return (
+                  <div
+                    key={`${file}-${cIdx}`}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-mono border ${
+                      status === 'playing'
+                        ? 'bg-[#0F766E] border-teal-300 text-white font-bold'
+                        : status === 'played'
+                        ? 'bg-[#15803D]/30 border-[#86EFAC]/60 text-emerald-200'
+                        : status === 'fallback'
+                        ? 'bg-[#B45309]/40 border-[#FCD34D]/70 text-amber-200'
+                        : 'bg-[#071A33] border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    <span>{file}</span>
+                    <span className="font-sans text-[10px] opacity-90">({statusLabel})</span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -426,7 +548,6 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
                       isRowPlaying ? 'bg-teal-50/70' : 'bg-white'
                     }`}
                   >
-                    {/* Medicine Name */}
                     <td className="py-3 px-3 border-r border-[#0B2545] print:border-black align-top">
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -467,7 +588,6 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
                       </div>
                     </td>
 
-                    {/* Morning */}
                     <td className="py-1 px-1 border-r border-[#0B2545] print:border-black text-center align-middle">
                       <DoseVisualSlot
                         active={med.slots.morning}
@@ -476,7 +596,6 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
                       />
                     </td>
 
-                    {/* Afternoon */}
                     <td className="py-1 px-1 border-r border-[#0B2545] print:border-black text-center align-middle">
                       <DoseVisualSlot
                         active={med.slots.afternoon}
@@ -485,7 +604,6 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
                       />
                     </td>
 
-                    {/* Evening */}
                     <td className="py-1 px-1 border-r border-[#0B2545] print:border-black text-center align-middle">
                       <DoseVisualSlot
                         active={med.slots.evening}
@@ -494,7 +612,6 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
                       />
                     </td>
 
-                    {/* Night */}
                     <td className="py-1 px-1 border-r border-[#0B2545] print:border-black text-center align-middle">
                       <DoseVisualSlot
                         active={med.slots.night}
@@ -503,7 +620,6 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
                       />
                     </td>
 
-                    {/* Meal Timing */}
                     <td className="py-2 px-2 border-r border-[#0B2545] print:border-black text-center align-middle">
                       <div className="flex flex-col items-center justify-center gap-1">
                         <MealIcon
@@ -519,7 +635,6 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
                       </div>
                     </td>
 
-                    {/* Total Days (Bengali Numerals) */}
                     <td className="py-2 px-2 text-center align-middle">
                       <div className="text-lg font-bold text-[#0B2545] print:text-black font-bengali">
                         {toBengaliNumber(med.durationDays)} দিন
@@ -569,6 +684,96 @@ export const BengaliVisualSlip: React.FC<BengaliVisualSlipProps> = ({
           ← Return to Pharmacist Entry to Modify Inputs
         </button>
       </div>
+
+      {/* Recorded Audio Clips (16/16) Audit Modal */}
+      {showAuditModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 no-print">
+          <div className="bg-white border border-[#CBD5E1] rounded-lg max-w-3xl w-full max-h-[85vh] flex flex-col shadow-xl">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 bg-[#0B2545] text-white rounded-t-lg">
+              <div>
+                <h3 className="text-base font-bold">
+                  Recorded Audio Clips ({availableCount}/{EXPECTED_AUDIO_CLIPS.length})
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Direct audit & playback verification for modular Bengali clips resolved via ./audio/*.mp3
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (auditAbortRef.current) auditAbortRef.current.abort();
+                  setShowAuditModal(false);
+                }}
+                className="p-1.5 rounded hover:bg-[#071A33] text-slate-200 cursor-pointer"
+                aria-label="Close audio clips audit modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto p-5">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[#CBD5E1] bg-slate-50 text-[#0B2545] font-bold">
+                    <th className="py-2 px-3">Clip ID & File</th>
+                    <th className="py-2 px-3">Bengali Script</th>
+                    <th className="py-2 px-3">English Meaning</th>
+                    <th className="py-2 px-3">Status</th>
+                    <th className="py-2 px-3 text-right">Audit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {EXPECTED_AUDIO_CLIPS.map((clip) => {
+                    const isAvailable = clipAvailability[clip.id];
+                    const testState = auditTestStatus[clip.id] || 'idle';
+
+                    return (
+                      <tr key={clip.id} className="hover:bg-slate-50">
+                        <td className="py-2 px-3 font-mono font-semibold text-[#0B2545]">
+                          {clip.filename}
+                        </td>
+                        <td className="py-2 px-3 font-bengali font-bold text-sm text-slate-900">
+                          {clip.labelBn}
+                        </td>
+                        <td className="py-2 px-3 text-slate-600">{clip.meaningEn}</td>
+                        <td className="py-2 px-3">
+                          {testState === 'playing' ? (
+                            <span className="font-bold text-[#0F766E]">Playing...</span>
+                          ) : testState === 'played' ? (
+                            <span className="inline-flex items-center gap-1 font-bold text-[#15803D]">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Played
+                            </span>
+                          ) : testState === 'fallback' ? (
+                            <span className="font-semibold text-[#B45309]">
+                              Missing file — using visual/speech fallback
+                            </span>
+                          ) : isAvailable ? (
+                            <span className="font-semibold text-[#15803D]">Ready (MP3)</span>
+                          ) : (
+                            <span className="font-semibold text-[#B45309]">Missing / Fallback</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleTestAuditClip(clip.id, clip.filename, clip.labelBn)
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-slate-100 text-[#0B2545] font-semibold cursor-pointer"
+                          >
+                            <Play className="w-3 h-3 text-[#0F766E]" />
+                            <span>Test Clip</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

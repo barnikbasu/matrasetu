@@ -46,6 +46,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cacheId: 'matrasetu-v2',
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mp3}'],
           runtimeCaching: [
             {
